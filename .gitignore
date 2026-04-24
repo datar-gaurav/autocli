@@ -1,0 +1,6 @@
+logs/
+state/run.lock/
+state/Plan.md
+state/active.txt
+state/needs-human.md
+.DS_Store
