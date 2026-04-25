@@ -44,6 +44,16 @@ Rules:
 
 -->
 
+- [ ] id: generate-ai-quotes
+  priority: P2
+  complexity: trivial
+  ultrathink: false
+  repo: /Users/gaurav/Coding/git/sutra-os
+  branch: ai-quotes
+  test: npm test
+  goal: |
+    Generate 10 original quotes about artificial intelligence and append them to a file named quotes.md at the repository root. Ensure each quote is on its own line and properly quoted.
+
 ## in_progress
 
 <!-- Runner moves tasks here with "(plan at state/Plan.md)" annotation. -->

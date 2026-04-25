@@ -22,36 +22,53 @@ if ! mkdir "$LOCK" 2>/dev/null; then
 fi
 trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT
 
-# ---- 2. Session-reset gate ----
-# Pro plan has a rolling 5h session. If we completed a run less than
-# MIN_GAP_MIN ago, skip — odds are the session hasn't reset.
+# ---- 2. Usage-limit gate ----
+# Only pause when a previous run actually hit the Pro plan usage limit.
+# state/usage-limit.txt is touched by dispatch() on detection; it ages out
+# after MIN_GAP_MIN minutes, after which runs resume automatically.
 MIN_GAP_MIN="${MIN_GAP_MIN:-290}"   # 4h50m default
-if [ -d logs ] && [ -n "$(find logs -type f -mmin -"$MIN_GAP_MIN" 2>/dev/null | head -1)" ]; then
-  log "session not yet reset (log file within last ${MIN_GAP_MIN}m) — skipping"
+if [ -f "state/usage-limit.txt" ] && [ -n "$(find state/usage-limit.txt -mmin -"$MIN_GAP_MIN" 2>/dev/null)" ]; then
+  log "usage limit cooldown active (hit within last ${MIN_GAP_MIN}m) — skipping"
   exit 0
 fi
 
 # ---- 3. Weekly budget gate (soft) ----
-# Count log files in last 7 days. If above BUDGET_WEEKLY, pause.
+# Count JSONL log files in last 7 days. If above BUDGET_WEEKLY, pause.
 BUDGET_WEEKLY="${BUDGET_WEEKLY:-40}"
 if [ -d logs ]; then
-  weekly=$(find logs -type f -mtime -7 2>/dev/null | wc -l | tr -d ' ')
+  weekly=$(find logs -maxdepth 1 -name "*.jsonl" -mtime -7 2>/dev/null | wc -l | tr -d ' ')
   if [ "$weekly" -ge "$BUDGET_WEEKLY" ]; then
     log "weekly budget hit ($weekly >= $BUDGET_WEEKLY runs) — skipping"
     exit 0
   fi
 fi
 
+# ---- dispatch: run a mode script, detect usage-limit exits ----
+# Using a wrapper instead of exec so the EXIT trap above cleans the lock,
+# and so we can inspect the JSONL log for usage-limit signals.
+dispatch() {
+  "$@"
+  local exit_code=$?
+  local latest_log
+  latest_log=$(find logs -maxdepth 1 -name "*.jsonl" -newer "$LOCK" 2>/dev/null | sort -r | head -1)
+  if [ -n "$latest_log" ] && grep -qi "usage.limit\|rate.limit\|too.many.requests\|overloaded" "$latest_log" 2>/dev/null; then
+    log "usage limit detected — starting ${MIN_GAP_MIN}m cooldown"
+    touch state/usage-limit.txt
+  fi
+  return "$exit_code"
+}
+
 # ---- 4. Dispatch ----
 
 if [ -f "state/Plan.md" ]; then
   if grep -Eq '\[ \]|\[~\]' state/Plan.md; then
     log "plan has unchecked subtasks → execute"
-    exec scripts/execute.sh
+    dispatch scripts/execute.sh
   else
     log "plan fully checked → finalize"
-    exec scripts/finalize.sh
+    dispatch scripts/finalize.sh
   fi
+  exit $?
 fi
 
 # No active plan. Pick next task.
@@ -71,13 +88,13 @@ log "picked task $TASK_ID (priority=$TASK_PRIORITY complexity=$TASK_COMPLEXITY)"
 
 case "$TASK_COMPLEXITY" in
   trivial)
-    exec scripts/execute-trivial.sh
+    dispatch scripts/execute-trivial.sh
     ;;
   normal)
-    exec scripts/plan.sh
+    dispatch scripts/plan.sh
     ;;
   complex)
-    exec scripts/plan.sh
+    dispatch scripts/plan.sh
     ;;
   *)
     log "unknown complexity '$TASK_COMPLEXITY' — skipping"
